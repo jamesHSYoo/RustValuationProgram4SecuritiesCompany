@@ -2,16 +2,19 @@
 name = "py_engine"
 version = "0.1.0"
 edition = "2024"
-description = "Python 계산 모듈을 C ABI(JSON in/out)로 노출하는 플러그인 DLL"
+description = "Python 계산 모듈을 C ABI(JSON in/out)로 노출하는 플러그인 (dll/dylib/so)"
 
 [lib]
 crate-type = ["cdylib"]
-# 단위 테스트 바이너리는 python3.dll 경로 없이 실행할 수 없으므로 끔.
-# 검증은 서버 쪽 tests/python_plugin.rs 에서 DLL 을 로드해 수행.
+# 단위 테스트 바이너리는 Python 라이브러리 경로 없이 실행할 수 없으므로 끔.
+# 검증은 서버 쪽 tests/python_pool.rs 에서 플러그인을 워커로 로드해 수행.
 test = false
 doctest = false
 
 [dependencies]
-# abi3: Python 3.12+ 어느 버전에서나 동작하는 안정 ABI(python3.dll)에 링크.
-# generate-import-lib: 빌드 시 Python 설치 없이 python3.lib 를 자체 생성.
+# abi3: Python 3.12+ 안정 ABI.
+#   Windows: python3.dll 에 링크 → 3.12 이상 어느 버전에서도 같은 빌드로 동작.
+#   macOS/Linux: 빌드할 때 찾은 Python 의 libpython3.X 에 링크 → 그 버전의 Python 으로 실행해야 함.
+# generate-import-lib: Windows 에서 python3.lib 를 자체 생성 (다른 OS 에서는 영향 없음).
+# 빌드 시 사용할 Python 은 README.md "빌드" 참고 (conda activate 또는 PYO3_PYTHON).
 pyo3 = { version = "0.30.1", features = ["abi3-py312", "auto-initialize", "generate-import-lib"] }

@@ -2,6 +2,7 @@
 # - 위치: 기본 config/app.toml, 다른 파일을 쓰려면 환경변수 APP_CONFIG=<경로>
 # - 상대 경로는 이 파일이 있는 폴더(config/) 기준
 # - Windows 경로는 작은따옴표('...')로 쓰면 역슬래시 이스케이프 불필요
+# - OS별로 다른 값은 README.md "OS별 차이" 참고
 
 [server]
 host = "127.0.0.1"
@@ -12,21 +13,29 @@ port = 8080
 queue_timeout_ms = 10000     # 엔진 슬롯이 모두 사용 중일 때 대기 한도 → 초과 시 503
 request_timeout_ms = 60000   # 워커 프로세스 1건 계산 한도 → 초과 시 504 + 워커 재시작
 startup_timeout_ms = 60000   # 워커 기동(모듈 import) 한도
-# worker_exe = '..\target\release\pricing_worker.exe'   # 생략 시 서버 exe 와 같은 폴더
+# 생략 시 서버 실행 파일과 같은 폴더의 pricing_worker(.exe)
+# worker_exe = '../target/release/pricing_worker'
 
 # C++ 계산 DLL (JSON in/out C ABI, src/engine/cpp_dll.rs 참고)
 # [engines.cpp]
-# dll = 'C:\path\to\pricer.dll'
+# dll = 'C:\path\to\pricer.dll'        # macOS: '/path/to/libpricer.dylib'
 # thread_safe = false   # true: 서버 내 스레드 병렬 / false: 워커 프로세스 풀 (DLL 스레드 안전성 미확인 시 false)
 # workers = 8           # 병렬 수, 생략 시 CPU 코어 수
 
 # Python 계산 모듈 (워커 프로세스마다 독립 인터프리터 → GIL 무관하게 병렬)
 [engines.python]
-# Python 설치/가상환경 폴더 (python.exe, python3.dll 이 있는 폴더)
-home = 'C:\Users\ykh40\anaconda3\envs\RiskQuant'
-# price(request: dict) -> dict 를 정의한 파일
+# price(request: dict) -> dict 를 정의한 파일 (OS 공통, 상대 경로)
 module = "../pricers/sample_pricer.py"
 # 워커 프로세스 수 = Python 동시 계산 수. 생략 시 CPU 코어 수
 workers = 4
-# 플러그인 DLL 경로. 생략 시 서버 exe 와 같은 폴더의 py_engine.dll
-# plugin = '..\target\release\py_engine.dll'
+# 플러그인 경로. 생략 시 서버 실행 파일과 같은 폴더의
+#   py_engine.dll (Windows) / libpy_engine.dylib (macOS) / libpy_engine.so (Linux)
+# plugin = '../target/release/py_engine.dll'
+
+# ★ OS별 Python(conda 가상환경) 폴더 — 서버는 실행 중인 OS 의 키만 읽는다.
+#   폴더 확인: conda env list  (RiskQuant 줄의 경로)
+#   Windows: 이 폴더에 python.exe, python3.dll 이 있어야 함
+#   macOS  : 이 폴더에 bin/python3, lib/libpython3.X.dylib 가 있어야 함
+[engines.python.home]
+windows = 'C:\Users\ykh40\anaconda3\envs\RiskQuant'
+macos = '/Users/CHANGE_ME/anaconda3/envs/RiskQuant'   # 미확인: Mac 에서 conda env list 로 확인 후 수정

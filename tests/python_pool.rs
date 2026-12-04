@@ -1,6 +1,7 @@
 //! Python 워커 풀 통합 테스트.
 //! - config/app.toml 의 [engines.python].home 을 사용. 없으면 건너뛴다.
-//! - pricing_worker.exe, py_engine.dll 이 필요하다: `cargo build --workspace` 후 `cargo test --workspace`.
+//! - pricing_worker 실행 파일과 py_engine 플러그인(dll/dylib/so)이 필요하다:
+//!   `cargo build --workspace` 후 `cargo test --workspace`.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -29,11 +30,10 @@ fn pool(module: &str, workers: usize, request_timeout: Duration) -> Option<Arc<W
         return None;
     };
     let exe = if cfg!(windows) { ".exe" } else { "" };
-    let dll = if cfg!(windows) { "py_engine.dll" } else { "libpy_engine.so" };
     let cfg = PythonConfig {
         home: base.home,
         module: root.join(module),
-        plugin: Some(target_file(dll)),
+        plugin: Some(target_file(python::PLUGIN_FILE)),
         workers: Some(workers),
     };
     let launch = WorkerLaunch {

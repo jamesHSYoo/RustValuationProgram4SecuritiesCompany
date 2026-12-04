@@ -109,14 +109,46 @@ pub struct CppConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PythonConfig {
-    /// Python 설치/가상환경 폴더 (python.exe, python3.dll 이 있는 곳)
+    /// Python 설치/가상환경 폴더 (conda env 폴더). 현재 OS 의 값으로 확정된 경로.
+    ///
+    /// 설정 파일에는 문자열 하나 또는 OS별 테이블로 적는다:
+    /// ```toml
+    /// [engines.python.home]
+    /// windows = 'C:\Users\me\anaconda3\envs\RiskQuant'
+    /// macos   = '/Users/me/anaconda3/envs/RiskQuant'
+    /// ```
+    /// OS 키는 `std::env::consts::OS` 값 ("windows", "macos", "linux").
+    #[serde(deserialize_with = "deserialize_home")]
     pub home: PathBuf,
     /// `price(request: dict) -> dict` 를 정의한 .py 파일
     pub module: PathBuf,
-    /// py_engine 플러그인 DLL. 생략 시 서버 실행 파일과 같은 폴더의 py_engine.dll
+    /// py_engine 플러그인. 생략 시 서버 실행 파일과 같은 폴더의
+    /// py_engine.dll(Windows) / libpy_engine.dylib(macOS) / libpy_engine.so(Linux)
     pub plugin: Option<PathBuf>,
     /// 워커 프로세스 수 (= Python 병렬 계산 수). 생략 시 CPU 코어 수
     pub workers: Option<usize>,
+}
+
+/// `home` 을 문자열 또는 OS별 테이블에서 현재 OS 값으로 읽는다.
+fn deserialize_home<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
+    use serde::de::Error;
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Home {
+        One(PathBuf),
+        PerOs(std::collections::BTreeMap<String, PathBuf>),
+    }
+    match Home::deserialize(d)? {
+        Home::One(path) => Ok(path),
+        Home::PerOs(map) => map.get(std::env::consts::OS).cloned().ok_or_else(|| {
+            D::Error::custom(format!(
+                "engines.python.home 에 현재 OS('{}') 항목이 없습니다 (설정된 항목: {:?})",
+                std::env::consts::OS,
+                map.keys().collect::<Vec<_>>()
+            ))
+        }),
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -185,24 +217,45 @@ impl Config {
 mod tests {
     use super::*;
 
+    const PER_OS: &str = r#"
+        [server]
+        port = 9000
+        [engines.python]
+        module = "../pricers/a.py"
+        [engines.python.home]
+        windows = 'C:\envs\RiskQuant'
+        macos = '/Users/me/anaconda3/envs/RiskQuant'
+        linux = '/opt/conda/envs/RiskQuant'
+    "#;
+
     #[test]
-    fn parse_and_resolve() {
-        let mut c: Config = toml::from_str(
-            r#"
-            [server]
-            port = 9000
-            [engines.python]
-            home = 'C:\envs\RiskQuant'
-            module = "../pricers/a.py"
-            "#,
-        )
-        .unwrap();
+    fn parse_and_resolve_per_os_home() {
+        let mut c: Config = toml::from_str(PER_OS).unwrap();
         c.resolve_relative_paths(Path::new("cfg"));
         assert_eq!(c.server.host, "127.0.0.1");
         assert_eq!(c.server.port, 9000);
         let py = c.engines.python.unwrap();
-        assert_eq!(py.home, PathBuf::from(r"C:\envs\RiskQuant"));
+        let expected = match std::env::consts::OS {
+            "windows" => r"C:\envs\RiskQuant",
+            "macos" => "/Users/me/anaconda3/envs/RiskQuant",
+            _ => "/opt/conda/envs/RiskQuant",
+        };
+        assert_eq!(py.home, PathBuf::from(expected));
         assert_eq!(py.module, Path::new("cfg").join("../pricers/a.py"));
+    }
+
+    #[test]
+    fn single_string_home_still_supported() {
+        let c: Config = toml::from_str("[engines.python]\nhome = 'envs/RQ'\nmodule = 'a.py'").unwrap();
+        assert_eq!(c.engines.python.unwrap().home, PathBuf::from("envs/RQ"));
+    }
+
+    #[test]
+    fn missing_current_os_home_is_error() {
+        let err = toml::from_str::<Config>("[engines.python]\nmodule = 'a.py'\n[engines.python.home]\nplan9 = '/x'")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(std::env::consts::OS), "{err}");
     }
 
     #[test]
