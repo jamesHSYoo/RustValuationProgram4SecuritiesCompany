@@ -1,0 +1,4 @@
+[env]
+# py_engine(pyo3) 빌드 시 시스템 Python 탐색을 끈다 (abi3 + generate-import-lib 로 python3.lib 자체 생성).
+# Python 위치는 빌드가 아니라 실행 시 config/app.toml 의 [engines.python].home 에서 결정된다.
+PYO3_NO_PYTHON = "1"

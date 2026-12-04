@@ -1,0 +1,212 @@
+//! TOML 설정 파일 로딩.
+//!
+//! 설정 파일 위치: 환경변수 `APP_CONFIG` → 없으면 `config/app.toml` (현재 작업 디렉터리 기준).
+//! 설정 파일 안의 상대 경로는 **설정 파일이 있는 폴더 기준**으로 해석한다.
+//! 환경변수 `HOST`, `PORT` 가 있으면 파일 값보다 우선한다.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+pub const DEFAULT_CONFIG_PATH: &str = "config/app.toml";
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default)]
+    pub server: ServerConfig,
+    #[serde(default)]
+    pub pool: PoolConfig,
+    #[serde(default)]
+    pub engines: EnginesConfig,
+}
+
+/// 병렬 처리/워커 프로세스 공통 설정
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolConfig {
+    /// 엔진의 동시 실행 슬롯이 모두 찼을 때 요청이 기다리는 최대 시간 → 초과 시 503
+    #[serde(default = "default_queue_timeout_ms")]
+    pub queue_timeout_ms: u64,
+    /// 워커 프로세스 1건 계산 한도 → 초과 시 504 + 해당 워커 재시작
+    #[serde(default = "default_request_timeout_ms")]
+    pub request_timeout_ms: u64,
+    /// 워커 시작(모듈 로드) 한도
+    #[serde(default = "default_startup_timeout_ms")]
+    pub startup_timeout_ms: u64,
+    /// pricing_worker 실행 파일. 생략 시 서버 실행 파일과 같은 폴더
+    pub worker_exe: Option<PathBuf>,
+}
+
+impl Default for PoolConfig {
+    fn default() -> Self {
+        Self {
+            queue_timeout_ms: default_queue_timeout_ms(),
+            request_timeout_ms: default_request_timeout_ms(),
+            startup_timeout_ms: default_startup_timeout_ms(),
+            worker_exe: None,
+        }
+    }
+}
+
+fn default_queue_timeout_ms() -> u64 {
+    10_000
+}
+fn default_request_timeout_ms() -> u64 {
+    60_000
+}
+fn default_startup_timeout_ms() -> u64 {
+    60_000
+}
+
+/// CPU 논리 코어 수 (워커/동시 실행 수 기본값)
+pub fn default_parallelism() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfig {
+    #[serde(default = "default_host")]
+    pub host: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self { host: default_host(), port: default_port() }
+    }
+}
+
+fn default_host() -> String {
+    "127.0.0.1".into()
+}
+fn default_port() -> u16 {
+    8080
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnginesConfig {
+    pub cpp: Option<CppConfig>,
+    pub python: Option<PythonConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CppConfig {
+    /// C++ 계산 DLL 경로
+    pub dll: PathBuf,
+    /// true: DLL 이 스레드 안전 → 서버 프로세스 안에서 스레드로 병렬 호출
+    /// false(기본): 워커 프로세스 풀로 병렬 처리 (프로세스마다 DLL 사본 로드)
+    #[serde(default)]
+    pub thread_safe: bool,
+    /// 병렬 수 (스레드 또는 워커 프로세스). 생략 시 CPU 코어 수
+    pub workers: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PythonConfig {
+    /// Python 설치/가상환경 폴더 (python.exe, python3.dll 이 있는 곳)
+    pub home: PathBuf,
+    /// `price(request: dict) -> dict` 를 정의한 .py 파일
+    pub module: PathBuf,
+    /// py_engine 플러그인 DLL. 생략 시 서버 실행 파일과 같은 폴더의 py_engine.dll
+    pub plugin: Option<PathBuf>,
+    /// 워커 프로세스 수 (= Python 병렬 계산 수). 생략 시 CPU 코어 수
+    pub workers: Option<usize>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("read config {path}: {source}")]
+    Read { path: PathBuf, source: std::io::Error },
+    #[error("parse config {path}: {source}")]
+    Parse { path: PathBuf, source: toml::de::Error },
+}
+
+impl Config {
+    /// `APP_CONFIG` 또는 기본 경로에서 로드. 기본 경로에 파일이 없으면 기본값 사용.
+    pub fn load() -> Result<Self, ConfigError> {
+        let mut config = match std::env::var_os("APP_CONFIG") {
+            Some(path) => Self::from_file(Path::new(&path))?,
+            None if Path::new(DEFAULT_CONFIG_PATH).exists() => Self::from_file(Path::new(DEFAULT_CONFIG_PATH))?,
+            None => {
+                tracing::warn!("{DEFAULT_CONFIG_PATH} not found, using defaults");
+                Self::default()
+            }
+        };
+        if let Ok(host) = std::env::var("HOST") {
+            config.server.host = host;
+        }
+        if let Some(port) = std::env::var("PORT").ok().and_then(|p| p.parse().ok()) {
+            config.server.port = port;
+        }
+        Ok(config)
+    }
+
+    pub fn from_file(path: &Path) -> Result<Self, ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read { path: path.into(), source })?;
+        let mut config: Self = toml::from_str(&text).map_err(|source| ConfigError::Parse { path: path.into(), source })?;
+        let base = path.parent().unwrap_or(Path::new("."));
+        config.resolve_relative_paths(base);
+        Ok(config)
+    }
+
+    fn resolve_relative_paths(&mut self, base: &Path) {
+        let fix = |p: &mut PathBuf| {
+            if p.is_relative() {
+                *p = base.join(&*p);
+            }
+        };
+        if let Some(exe) = &mut self.pool.worker_exe {
+            fix(exe);
+        }
+        if let Some(cpp) = &mut self.engines.cpp {
+            fix(&mut cpp.dll);
+        }
+        if let Some(py) = &mut self.engines.python {
+            fix(&mut py.home);
+            fix(&mut py.module);
+            if let Some(plugin) = &mut py.plugin {
+                fix(plugin);
+            }
+        }
+    }
+
+    pub fn bind_addr(&self) -> String {
+        format!("{}:{}", self.server.host, self.server.port)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_and_resolve() {
+        let mut c: Config = toml::from_str(
+            r#"
+            [server]
+            port = 9000
+            [engines.python]
+            home = 'C:\envs\RiskQuant'
+            module = "../pricers/a.py"
+            "#,
+        )
+        .unwrap();
+        c.resolve_relative_paths(Path::new("cfg"));
+        assert_eq!(c.server.host, "127.0.0.1");
+        assert_eq!(c.server.port, 9000);
+        let py = c.engines.python.unwrap();
+        assert_eq!(py.home, PathBuf::from(r"C:\envs\RiskQuant"));
+        assert_eq!(py.module, Path::new("cfg").join("../pricers/a.py"));
+    }
+
+    #[test]
+    fn unknown_key_is_error() {
+        assert!(toml::from_str::<Config>("[server]\nprot = 1").is_err());
+    }
+}
