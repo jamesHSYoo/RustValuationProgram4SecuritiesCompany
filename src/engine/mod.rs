@@ -6,8 +6,14 @@
 //! 엔진마다 `max_concurrency()` 만큼의 동시 실행 슬롯(세마포어)을 둔다.
 //! - reference      : 서버 프로세스 내 스레드 병렬 (CPU 코어 수)
 //! - python         : 워커 프로세스 풀 (프로세스마다 독립 GIL → 실제 병렬)
-//! - cpp (thread_safe=false, 기본) : 워커 프로세스 풀
-//! - cpp (thread_safe=true)        : 서버 프로세스 내 스레드 병렬
+//! - cpp (in_process=false, 기본) : 워커 프로세스 풀 — DLL 크래시가 서버로 번지지 않음
+//! - cpp (in_process=true)        : 서버 프로세스 내 스레드 병렬 — DLL 크래시 시 서버도 종료
+//!
+//! ## 외부 모듈 크래시 격리
+//! C++ DLL 의 잘못된 메모리 참조(access violation / SIGSEGV), 힙 손상, abort 등은 같은 프로세스를
+//! 통째로 종료시키며 Rust 쪽에서 잡을 수 없다. 그래서 외부 모듈은 기본적으로 워커 프로세스에서만 실행한다.
+//! 워커가 죽으면 그 요청만 502(ENGINE_ERROR, 크래시 원인 포함)로 응답하고 워커는 다음 요청 때 새로 띄운다.
+//! 자세한 동작은 `pool.rs` 참고.
 
 pub mod cpp_dll;
 pub mod pool;
@@ -98,22 +104,29 @@ impl EngineRegistry {
             envs,
             startup_timeout: Duration::from_millis(pool.startup_timeout_ms),
         };
+        let start_pool = |name: &str, l: WorkerLaunch, n: usize| -> Result<WorkerPool, AppError> {
+            Ok(WorkerPool::start(name, l, n, request_timeout)?.with_recycle(pool.recycle_after_requests))
+        };
 
         if let Some(cpp) = &config.engines.cpp {
             let n = cpp.workers.unwrap_or_else(default_parallelism);
-            if cpp.thread_safe {
+            if cpp.in_process {
+                tracing::warn!(
+                    dll = %cpp.dll.display(),
+                    "engines.cpp.in_process = true: DLL 이 서버 프로세스 안에서 실행됩니다. DLL 크래시 시 서버도 종료됩니다"
+                );
                 let engine = cpp_dll::JsonDllEngine::load("cpp", &cpp.dll)?;
                 reg.register(Arc::new(WithConcurrency(engine, n)));
             } else {
                 let spec = WorkerSpec::Dll { dll: cpp.dll.clone() };
-                reg.register(Arc::new(WorkerPool::start("cpp", launch(spec, vec![]), n, request_timeout)?));
+                reg.register(Arc::new(start_pool("cpp", launch(spec, vec![]), n)?));
             }
         }
 
         if let Some(py) = &config.engines.python {
             let n = py.workers.unwrap_or_else(default_parallelism);
             let l = launch(python::worker_spec(py)?, python::worker_env(py)?);
-            reg.register(Arc::new(WorkerPool::start("python", l, n, request_timeout)?));
+            reg.register(Arc::new(start_pool("python", l, n)?));
         }
         Ok(reg)
     }

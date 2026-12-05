@@ -1,0 +1,11 @@
+[package]
+name = "crash_dll"
+version = "0.1.0"
+edition = "2024"
+description = "테스트 전용: C++ DLL 규약(price_json)을 따르며 요청에 따라 메모리 접근 위반 등으로 프로세스를 죽이는 DLL"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false

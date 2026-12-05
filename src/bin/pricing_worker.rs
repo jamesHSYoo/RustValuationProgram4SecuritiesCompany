@@ -16,7 +16,25 @@ fn emit(out: &mut impl Write, msg: &Value) {
     let _ = out.flush();
 }
 
+/// Windows: DLL 이 access violation 등으로 죽을 때 "프로그램이 작동을 멈췄습니다" 대화상자(WER)가 뜨면
+/// 프로세스가 사용자 클릭을 기다리며 남아 있어, 서버는 request_timeout 이 지나서야 알 수 있다.
+/// 대화상자 없이 즉시 종료되도록 오류 모드를 바꾼다. (DLL 이 스스로 오류 모드를 바꾸면 적용 안 될 수 있음)
+#[cfg(windows)]
+fn disable_crash_dialogs() {
+    unsafe extern "system" {
+        fn SetErrorMode(mode: u32) -> u32;
+    }
+    const SEM_FAILCRITICALERRORS: u32 = 0x0001;
+    const SEM_NOGPFAULTERRORBOX: u32 = 0x0002;
+    const SEM_NOOPENFILEERRORBOX: u32 = 0x8000;
+    // SAFETY: 프로세스 오류 모드 플래그만 바꾸는 Win32 API
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX) };
+}
+
 fn main() {
+    #[cfg(windows)]
+    disable_crash_dialogs();
+
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))

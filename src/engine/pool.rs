@@ -5,6 +5,14 @@
 //! - 스레드 안전하지 않은 DLL 도 프로세스별 사본으로 병렬 계산
 //! - 모듈 크래시/무한루프가 서버를 죽이지 않음 (해당 워커만 교체)
 //!
+//! ## 크래시 처리
+//! - 워커 프로세스가 비정상 종료(access violation, 힙 손상, abort, SIGSEGV 등)하면 stdout 이 닫히고,
+//!   서버는 종료 코드/시그널을 읽어 원인을 `AppError::Engine`(502) 메시지에 담는다.
+//! - 죽은 워커는 버리고, 다음 요청 때 새 워커를 띄운다. 크래시를 일으킨 요청은 **재시도하지 않는다**
+//!   (같은 입력이면 다시 죽을 가능성이 높으므로). 로그에 상품명을 남겨 원인 입력을 추적할 수 있게 한다.
+//! - `recycle_after_requests` 가 설정되면 워커를 일정 건수마다 교체해, 크래시까지 가지 않는
+//!   메모리 누수·힙 손상이 누적되는 것을 막는다.
+//!
 //! ## 프로토콜 (줄 단위 JSON)
 //! - 서버 → 워커 stdin : `PriceRequest` JSON 한 줄
 //! - 워커 → 서버 stdout: `MARKER` + JSON 한 줄
@@ -15,7 +23,7 @@
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -67,6 +75,8 @@ struct Worker {
     child: Child,
     stdin: ChildStdin,
     rx: Receiver<String>,
+    /// 이 워커가 처리한 요청 수
+    served: u64,
 }
 
 impl Worker {
@@ -107,7 +117,7 @@ impl Worker {
             })
             .map_err(|e| AppError::Internal(e.to_string()))?;
 
-        let mut worker = Self { id, child, stdin, rx };
+        let mut worker = Self { id, child, stdin, rx, served: 0 };
         let msg = worker.recv(launch.startup_timeout).map_err(|e| {
             AppError::Internal(format!("worker {engine}#{id} startup: {}", e.message()))
         })?;
@@ -126,15 +136,15 @@ impl Worker {
             RecvTimeoutError::Timeout => AppError::Timeout(format!("no response within {} ms", timeout.as_millis())),
             RecvTimeoutError::Disconnected => {
                 // stdout EOF 직후에는 종료 코드가 아직 없을 수 있어 잠시 대기
-                let status = (0..25).find_map(|_| {
+                let status = (0..100).find_map(|_| {
                     let s = self.child.try_wait().ok().flatten();
                     if s.is_none() {
                         std::thread::sleep(Duration::from_millis(20));
                     }
                     s
                 });
-                let code = status.map_or("unknown".to_string(), |s| s.to_string());
-                AppError::Engine(format!("worker process exited ({code})"))
+                let cause = status.map_or("exit status unknown".to_string(), describe_exit);
+                AppError::Engine(format!("worker process exited ({cause}); 워커는 교체됨"))
             }
         })?;
         serde_json::from_str(&line).map_err(|e| AppError::Internal(format!("worker protocol: {e}: {line}")))
@@ -146,6 +156,7 @@ impl Worker {
         writeln!(self.stdin, "{line}")
             .and_then(|_| self.stdin.flush())
             .map_err(|e| AppError::Engine(format!("worker stdin: {e}")))?;
+        self.served += 1;
         let mut msg = self.recv(timeout)?;
         if let Some(ok) = msg.get_mut("ok") {
             return Ok(Ok(ok.take()));
@@ -157,6 +168,44 @@ impl Worker {
         }
         Err(AppError::Internal(format!("worker protocol: unexpected message {msg}")))
     }
+}
+
+/// 워커 종료 상태를 사람이 읽을 수 있는 원인으로 변환
+pub fn describe_exit(status: ExitStatus) -> String {
+    #[cfg(windows)]
+    if let Some(code) = status.code() {
+        let code = code as u32;
+        let cause = match code {
+            0xC000_0005 => "access violation: 잘못된 메모리 참조",
+            0xC000_0374 => "heap corruption: 힙 손상",
+            0xC000_00FD => "stack overflow",
+            0xC000_0409 => "fail-fast: 버퍼 오버런 감지 또는 abort",
+            0xC000_001D => "illegal instruction",
+            0xC000_0094 => "integer divide by zero",
+            0xC000_0135 => "DLL not found",
+            0x8000_0003 => "breakpoint",
+            _ => return format!("exit code 0x{code:08X} ({})", code as i32),
+        };
+        return format!("{cause}, 0x{code:08X}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            const SIGBUS: i32 = if cfg!(target_os = "linux") { 7 } else { 10 };
+            let cause = match sig {
+                11 => "SIGSEGV: 잘못된 메모리 참조",
+                SIGBUS => "SIGBUS: 잘못된 메모리 참조",
+                6 => "SIGABRT: abort (힙 손상 감지 포함)",
+                8 => "SIGFPE: 산술 오류",
+                4 => "SIGILL: illegal instruction",
+                9 => "SIGKILL: 강제 종료 (메모리 부족 가능)",
+                _ => return format!("signal {sig}"),
+            };
+            return format!("{cause}, signal {sig}");
+        }
+    }
+    status.to_string()
 }
 
 impl Drop for Worker {
@@ -171,6 +220,8 @@ pub struct WorkerPool {
     launch: WorkerLaunch,
     size: usize,
     request_timeout: Duration,
+    /// 워커당 최대 처리 건수 (0 = 무제한)
+    recycle_after: u64,
     idle: Mutex<Vec<Worker>>,
     next_id: std::sync::atomic::AtomicU64,
 }
@@ -192,9 +243,16 @@ impl WorkerPool {
             launch,
             size,
             request_timeout,
+            recycle_after: 0,
             idle: Mutex::new(workers),
             next_id: (size as u64).into(),
         })
+    }
+
+    /// 워커 1개가 `n`건 처리하면 새 프로세스로 교체 (0 = 교체 안 함)
+    pub fn with_recycle(mut self, n: u64) -> Self {
+        self.recycle_after = n;
+        self
     }
 
     fn checkout(&self) -> Result<Worker, AppError> {
@@ -221,13 +279,21 @@ impl PricingEngine for WorkerPool {
         let mut worker = self.checkout()?;
         match worker.call(req, self.request_timeout) {
             Ok(outcome) => {
-                self.idle.lock().unwrap().push(worker);
+                if self.recycle_after > 0 && worker.served >= self.recycle_after {
+                    tracing::info!(engine = %self.name, worker = worker.id, served = worker.served, "recycling worker");
+                    drop(worker);
+                } else {
+                    self.idle.lock().unwrap().push(worker);
+                }
                 let result = outcome?;
                 Ok(PriceResponse { engine: self.name.clone(), product: req.product.clone(), result })
             }
             Err(e) => {
                 // 타임아웃/크래시/프로토콜 오류 → 워커 폐기(Drop 에서 kill). 다음 요청 때 새로 띄움.
-                tracing::error!(engine = %self.name, worker = worker.id, error = %e, "worker discarded");
+                tracing::error!(
+                    engine = %self.name, worker = worker.id, product = %req.product, error = %e,
+                    "worker discarded"
+                );
                 drop(worker);
                 Err(e)
             }

@@ -114,7 +114,27 @@ curl -X POST http://127.0.0.1:8080/v1/engines/python/price \
 | | `workers` | 워커 프로세스 수 = Python 동시 계산 수 (생략 시 CPU 코어 수) |
 | | `plugin` | 플러그인 경로 (생략 시 서버 실행 파일 옆) |
 | `[engines.python.home]` | `windows` / `macos` / `linux` | **OS별 Python 폴더** |
-| `[engines.cpp]` | `dll`, `thread_safe`, `workers` | C++ DLL 경로, 스레드 안전 여부, 병렬 수 |
+| | `recycle_after_requests` | 워커 1개가 N건 처리하면 새 프로세스로 교체 (0 = 안 함) |
+| `[engines.cpp]` | `dll`, `in_process`, `workers` | C++ DLL 경로, 서버 프로세스 안 실행 여부(기본 `false`, 권장), 병렬 수 |
+
+## 외부 모듈 크래시 대응
+
+C++ DLL 안에서 잘못된 메모리 참조(access violation / SIGSEGV), 힙 손상, `abort()` 가 나면 **그 DLL 을 불러온 프로세스 전체가 종료**됩니다. 같은 프로세스 안에서는 Rust 쪽에서 막을 수 없으므로, 외부 모듈은 기본적으로 **워커 프로세스**(`pricing_worker`)에서만 실행합니다.
+
+| 상황 | 서버 동작 |
+|---|---|
+| DLL 이 워커 안에서 크래시 | 해당 요청만 **502 `ENGINE_ERROR`**, 메시지에 원인 표시 (예: `access violation: 잘못된 메모리 참조, 0xC0000005`). 서버는 계속 동작 |
+| 크래시 후 다음 요청 | 죽은 워커 자리에 새 워커를 띄워 처리 (첫 요청은 모듈 로드 시간만큼 느릴 수 있음) |
+| 크래시를 일으킨 요청 | 재시도하지 않음 (같은 입력이면 다시 죽을 가능성이 높음). 서버 로그 `worker discarded` 에 상품명 기록 |
+| DLL 이 멈춤(무한 루프, 교착) | `request_timeout_ms` 후 **504**, 워커 강제 종료 후 교체 |
+| 크래시 없이 누수·손상이 누적 | `recycle_after_requests` 로 워커를 주기적으로 교체 |
+| Windows 오류 대화상자 | 워커가 `SetErrorMode` 로 끔 → 대화상자 대기 없이 즉시 감지 |
+
+`[engines.cpp] in_process = true` 로 바꾸면 위 보호가 **없어지며**, DLL 크래시 시 서버도 함께 종료됩니다. 서버 시작 로그에 경고가 출력됩니다.
+
+크래시 원인 표시: Windows 는 종료 코드(`0xC0000005` 메모리 참조, `0xC0000374` 힙 손상, `0xC00000FD` 스택 오버플로, `0xC0000409` fail-fast/abort), macOS/Linux 는 시그널(`SIGSEGV`, `SIGBUS`, `SIGABRT`, `SIGFPE`)로 판별합니다.
+
+검증: [`tests/cpp_crash.rs`](tests/cpp_crash.rs) 가 테스트용 DLL([`crates/crash_dll`](crates/crash_dll/src/lib.rs))로 실제 메모리 접근 위반과 abort 를 일으키고, 서버가 502 를 돌려준 뒤 새 워커로 정상 처리하는지 확인합니다.
 
 ## API
 
@@ -158,6 +178,7 @@ src/engine/python.rs         ★ Python 실행 환경 (OS별 처리)
 src/engine/pool.rs           워커 프로세스 풀
 src/bin/pricing_worker.rs    워커 프로세스
 crates/py_engine/            pyo3 Python 플러그인 (dll/dylib)
+crates/crash_dll/            테스트 전용: 일부러 크래시하는 DLL
 pricers/sample_pricer.py     샘플 Python 계산 모듈
 tests/                       API, 워커 풀 통합 테스트
 ```
@@ -166,7 +187,7 @@ tests/                       API, 워커 풀 통합 테스트
 
 | 환경 | 상태 |
 |---|---|
-| Windows 11 + Anaconda Python 3.14 (RiskQuant) | 빌드, 테스트 15개 통과, 서버 실행과 병렬 부하 테스트 확인 |
+| Windows 11 + Anaconda Python 3.14 (RiskQuant) | 빌드, 테스트 18개 통과 (DLL 크래시 격리 포함), 서버 실행과 병렬 부하 테스트 확인 |
 | macOS | **미확인.** 코드는 OS별로 분기하지만 Mac에서 실제로 빌드하거나 실행해 보지 않았음 |
 
 Mac에서 처음 실행할 때 확인할 것:

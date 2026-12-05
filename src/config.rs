@@ -36,6 +36,10 @@ pub struct PoolConfig {
     pub startup_timeout_ms: u64,
     /// pricing_worker 실행 파일. 생략 시 서버 실행 파일과 같은 폴더
     pub worker_exe: Option<PathBuf>,
+    /// 워커 1개가 이 건수만큼 계산하면 새 프로세스로 교체 (0 = 교체 안 함).
+    /// 크래시까지 가지 않는 메모리 누수·힙 손상이 누적되는 모듈 대비용.
+    #[serde(default)]
+    pub recycle_after_requests: u64,
 }
 
 impl Default for PoolConfig {
@@ -45,6 +49,7 @@ impl Default for PoolConfig {
             request_timeout_ms: default_request_timeout_ms(),
             startup_timeout_ms: default_startup_timeout_ms(),
             worker_exe: None,
+            recycle_after_requests: 0,
         }
     }
 }
@@ -98,10 +103,12 @@ pub struct EnginesConfig {
 pub struct CppConfig {
     /// C++ 계산 DLL 경로
     pub dll: PathBuf,
-    /// true: DLL 이 스레드 안전 → 서버 프로세스 안에서 스레드로 병렬 호출
-    /// false(기본): 워커 프로세스 풀로 병렬 처리 (프로세스마다 DLL 사본 로드)
+    /// false(기본, 권장): 워커 프로세스 풀에서 실행. DLL 이 메모리 접근 위반 등으로 죽어도
+    ///   해당 워커만 종료되고 서버는 계속 동작한다 (요청은 502, 워커는 자동 교체).
+    /// true: 서버 프로세스 안에서 직접 호출 (스레드 안전한 DLL 만). 프로세스 생성/통신 비용은 없지만
+    ///   **DLL 크래시 시 서버 전체가 함께 종료**된다.
     #[serde(default)]
-    pub thread_safe: bool,
+    pub in_process: bool,
     /// 병렬 수 (스레드 또는 워커 프로세스). 생략 시 CPU 코어 수
     pub workers: Option<usize>,
 }
@@ -256,6 +263,13 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains(std::env::consts::OS), "{err}");
+    }
+
+    #[test]
+    fn cpp_runs_out_of_process_by_default() {
+        let c: Config = toml::from_str("[engines.cpp]\ndll = 'pricer.dll'").unwrap();
+        assert!(!c.engines.cpp.unwrap().in_process);
+        assert_eq!(c.pool.recycle_after_requests, 0);
     }
 
     #[test]

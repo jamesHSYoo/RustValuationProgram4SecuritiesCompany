@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/py_engine"]
+members = [".", "crates/py_engine", "crates/crash_dll"]
 
 [package]
 name = "pricing_server"
