@@ -16,17 +16,18 @@ Windows와 macOS에서 **설정 파일 1곳만 OS별로 다르게 적으면** �
 
 | 위치 | 내용 |
 |---|---|
-| [`config/app.toml`](config/app.toml#L39) `[engines.python.home]` | **OS별 conda 가상환경(RiskQuant) 폴더.** 서버는 실행 중인 OS의 키(`windows` / `macos` / `linux`)만 읽습니다. |
+| [`config/app.toml`](config/app.toml#L43) `[engines.python.home]` | **OS별 conda 가상환경 폴더.** 서버는 실행 중인 OS의 키(`windows` / `macos` / `linux`)만 읽습니다. |
 
 ```toml
 [engines.python.home]
-windows = 'C:\Users\ykh40\anaconda3\envs\RiskQuant'
-macos   = '/Users/<맥 사용자명>/anaconda3/envs/RiskQuant'   # Mac 에서 확인 후 수정
+windows = 'C:\Users\ykh40\anaconda3\envs\RiskQuant'                 # Windows: Anaconda 의 RiskQuant 환경
+macos   = '/opt/homebrew/Caskroom/miniforge/base/envs/quant'         # macOS: miniforge 의 quant 환경
 ```
 
-폴더 확인 방법 (두 OS 공통): `conda env list` 를 실행해 `RiskQuant` 줄에 나오는 경로를 적습니다.
+OS마다 conda 배포판과 환경 이름이 다릅니다 (Windows: Anaconda `RiskQuant`, macOS: miniforge `quant`). 둘 다 Python 3.14입니다.
 
-> ⚠️ `macos` 값은 아직 **미확인 placeholder** 입니다. Mac에서 처음 실행하기 전에 실제 경로로 바꿔야 합니다.
+폴더 확인 방법 (두 OS 공통): `conda env list` 를 실행해 해당 환경 줄에 나오는 경로를 적습니다. 다른 컴퓨터에서 실행할 때는 이 값을 그 컴퓨터의 경로로 바꿔야 합니다.
+
 > 현재 OS 키가 없으면 서버 시작 시 `engines.python.home 에 현재 OS('macos') 항목이 없습니다` 오류가 납니다.
 
 ### 2. 코드가 OS에 따라 자동 처리하는 곳
@@ -77,13 +78,17 @@ $env:PYO3_PYTHON = "C:\Users\ykh40\anaconda3\envs\RiskQuant\python.exe"
 ### macOS (zsh)
 
 ```bash
-conda activate RiskQuant   # 필수: pyo3 가 이 Python 의 libpython 에 링크
+conda activate quant   # 필수: pyo3 가 이 Python 의 libpython 에 링크
 cargo build --workspace
 cargo test --workspace
 cargo run
 ```
 
-또는 `export PYO3_PYTHON=$(conda run -n RiskQuant which python)` 후 빌드합니다.
+`conda activate` 를 하지 않은 셸에서는 빌드·테스트 전에 Python 위치를 직접 지정합니다:
+
+```bash
+export PYO3_PYTHON=/opt/homebrew/Caskroom/miniforge/base/envs/quant/bin/python
+```
 
 > Mac에서 conda 환경을 바꾸거나 Python 버전을 바꿨다면 플러그인을 다시 빌드해야 합니다: `cargo clean -p py_engine && cargo build --workspace`
 
@@ -188,10 +193,12 @@ tests/                       API, 워커 풀 통합 테스트
 | 환경 | 상태 |
 |---|---|
 | Windows 11 + Anaconda Python 3.14 (RiskQuant) | 빌드, 테스트 18개 통과 (DLL 크래시 격리 포함), 서버 실행과 병렬 부하 테스트 확인 |
-| macOS | **미확인.** 코드는 OS별로 분기하지만 Mac에서 실제로 빌드하거나 실행해 보지 않았음 |
+| macOS (Apple Silicon, arm64) + miniforge Python 3.14 (quant) | 빌드(debug), 테스트 18개 통과 (DLL 크래시 격리 포함), 서버 실행 확인: `reference`·`python` 엔진 모두 콜옵션 가격 10.4506 일치, 동시 요청 8건 모두 200 |
 
-Mac에서 처음 실행할 때 확인할 것:
-1. `config/app.toml` 의 `home.macos` 를 실제 경로로 수정했는지
-2. `conda activate RiskQuant` 상태에서 `cargo build --workspace` 를 실행했는지
+아직 확인하지 않은 것 (두 OS 공통): release 빌드로 실행, 실제 상품용 C++ DLL 연동
+
+다른 Mac에서 처음 실행할 때 확인할 것:
+1. `config/app.toml` 의 `home.macos` 를 그 Mac의 conda 환경 경로로 수정했는지
+2. 그 환경을 `conda activate` 한 상태(또는 `PYO3_PYTHON` 지정)에서 `cargo build --workspace` 를 실행했는지
 3. conda Python과 Rust 툴체인의 CPU 아키텍처가 같은지 (Apple Silicon이면 둘 다 `arm64`): `python -c "import platform; print(platform.machine())"` 와 `rustc -vV` 의 `host` 를 비교
 4. 워커가 `libpython3.X.dylib` 를 찾지 못하면 `home/lib` 에 그 파일이 있는지 확인

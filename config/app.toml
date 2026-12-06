@@ -40,4 +40,4 @@ workers = 4
 #   macOS  : 이 폴더에 bin/python3, lib/libpython3.X.dylib 가 있어야 함
 [engines.python.home]
 windows = 'C:\Users\ykh40\anaconda3\envs\RiskQuant'
-macos = '/Users/CHANGE_ME/anaconda3/envs/RiskQuant'   # 미확인: Mac 에서 conda env list 로 확인 후 수정
+macos = '/opt/homebrew/Caskroom/miniforge/base/envs/quant'   # Mac: miniforge 의 quant 환경 (Python 3.14, arm64)
