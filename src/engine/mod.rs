@@ -16,6 +16,7 @@
 //! 자세한 동작은 `pool.rs` 참고.
 
 pub mod cpp_dll;
+pub mod cpp_module;
 pub mod pool;
 pub mod python;
 pub mod reference;
@@ -75,9 +76,9 @@ pub struct EngineRegistry {
 }
 
 /// in-process DLL 엔진에 동시 실행 수를 지정하기 위한 래퍼
-struct WithConcurrency<E>(E, usize);
+struct WithConcurrency(Box<dyn PricingEngine>, usize);
 
-impl<E: PricingEngine> PricingEngine for WithConcurrency<E> {
+impl PricingEngine for WithConcurrency {
     fn name(&self) -> &str {
         self.0.name()
     }
@@ -110,16 +111,38 @@ impl EngineRegistry {
 
         if let Some(cpp) = &config.engines.cpp {
             let n = cpp.workers.unwrap_or_else(default_parallelism);
-            if cpp.in_process {
-                tracing::warn!(
-                    dll = %cpp.dll.display(),
-                    "engines.cpp.in_process = true: DLL 이 서버 프로세스 안에서 실행됩니다. DLL 크래시 시 서버도 종료됩니다"
-                );
-                let engine = cpp_dll::JsonDllEngine::load("cpp", &cpp.dll)?;
-                reg.register(Arc::new(WithConcurrency(engine, n)));
-            } else {
-                let spec = WorkerSpec::Dll { dll: cpp.dll.clone() };
-                reg.register(Arc::new(start_pool("cpp", launch(spec, vec![]), n)?));
+            let spec = match (&cpp.module_dir, &cpp.dll) {
+                (Some(dir), None) => {
+                    let modules = cpp_module::discover(dir)?;
+                    if modules.is_empty() {
+                        tracing::warn!(
+                            module_dir = %dir.display(),
+                            "C++ 상품 라이브러리({{상품명}}/{{상품명}}.so)가 하나도 없어 cpp 엔진을 등록하지 않습니다"
+                        );
+                        None
+                    } else {
+                        tracing::info!(module_dir = %dir.display(), products = ?modules.keys().collect::<Vec<_>>(), "C++ 상품 라이브러리 발견");
+                        Some(WorkerSpec::CppModules { modules })
+                    }
+                }
+                (None, Some(dll)) => Some(WorkerSpec::Dll { dll: dll.clone() }),
+                _ => {
+                    return Err(AppError::Internal(
+                        "[engines.cpp] 에는 module_dir 또는 dll 중 하나만 지정해야 합니다".into(),
+                    ));
+                }
+            };
+            if let Some(spec) = spec {
+                if cpp.in_process {
+                    tracing::warn!(
+                        "engines.cpp.in_process = true: C++ 라이브러리가 서버 프로세스 안에서 실행됩니다. 크래시 시 서버도 종료됩니다"
+                    );
+                    let (engine, info) = spec.load()?;
+                    tracing::info!(engine = "cpp", info, "loaded in process");
+                    reg.register(Arc::new(WithConcurrency(engine, n)));
+                } else {
+                    reg.register(Arc::new(start_pool("cpp", launch(spec, vec![]), n)?));
+                }
             }
         }
 

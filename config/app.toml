@@ -17,14 +17,17 @@ recycle_after_requests = 0   # 워커 1개가 N건 처리하면 새 프로세스
 # 생략 시 서버 실행 파일과 같은 폴더의 pricing_worker(.exe)
 # worker_exe = '../target/release/pricing_worker'
 
-# C++ 계산 DLL (JSON in/out C ABI, src/engine/cpp_dll.rs 참고)
-# [engines.cpp]
-# dll = 'C:\path\to\pricer.dll'        # macOS: '/path/to/libpricer.so' 또는 '.dylib'
-#   확장자는 상관없음. 단 현재 OS·CPU 용으로 빌드된 파일이어야 함
-#   (macOS 에서는 macOS(Mach-O, Apple Silicon 이면 arm64) 용 .so/.dylib. Linux 용 .so 나 Windows .dll 은 로드 불가)
-# in_process = false    # false(기본, 권장): 워커 프로세스에서 실행 → DLL 크래시(메모리 참조 오류 등)가 서버로 번지지 않음
-#                       # true: 서버 프로세스 안에서 직접 실행 → DLL 크래시 시 서버도 함께 종료됨 (스레드 안전 DLL 전용)
-# workers = 8           # 병렬 수, 생략 시 CPU 코어 수
+# C++ 계산 라이브러리 (JSON in/out C ABI, src/engine/cpp_dll.rs 참고)
+[engines.cpp]
+# 상품별 라이브러리 폴더: {module_dir}/{상품명}/{상품명}.so 를 모두 로드 (src/engine/cpp_module.rs)
+#   예) ../CppModule/EuropeanOption/EuropeanOption.so → 요청 product "european_option" 또는 "EuropeanOption"
+#   .so 가 하나도 없으면 cpp 엔진은 등록되지 않음 (경고 로그)
+#   .so 는 현재 OS·CPU 용으로 빌드된 파일이어야 함 (macOS 는 Mach-O, Apple Silicon 이면 arm64)
+module_dir = "../CppModule"
+# dll = '/path/to/pricer.so'   # 라이브러리 1개로 모든 상품 계산 시 (module_dir 대신, 둘 중 하나만)
+# in_process = false    # false(기본, 권장): 워커 프로세스에서 실행 → 라이브러리 크래시(메모리 참조 오류 등)가 서버로 번지지 않음
+#                       # true: 서버 프로세스 안에서 직접 실행 → 크래시 시 서버도 함께 종료됨 (스레드 안전 라이브러리 전용)
+# workers = 8           # 병렬 수(워커 프로세스 수), 생략 시 CPU 코어 수. 워커마다 모든 상품 .so 를 로드
 
 # Python 계산 모듈 (워커 프로세스마다 독립 인터프리터 → GIL 무관하게 병렬)
 [engines.python]

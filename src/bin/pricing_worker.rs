@@ -5,7 +5,7 @@
 
 use std::io::{BufRead, Write};
 
-use pricing_server::engine::{PriceRequest, PricingEngine, pool::{MARKER, WorkerSpec}};
+use pricing_server::engine::{PriceRequest, pool::{MARKER, WorkerSpec}};
 use pricing_server::error::AppError;
 use serde_json::{Value, json};
 use tracing_subscriber::EnvFilter;

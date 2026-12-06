@@ -44,7 +44,7 @@ fn app() -> axum::Router {
     config.pool.worker_exe = Some(target_file(WORKER));
     config.pool.request_timeout_ms = 30_000;
     config.engines.cpp =
-        Some(CppConfig { dll: target_file(CRASH_DLL), in_process: false, workers: Some(1) });
+        Some(CppConfig { module_dir: None, dll: Some(target_file(CRASH_DLL)), in_process: false, workers: Some(1) });
     api::router(AppState::new(EngineRegistry::from_config(&config).unwrap(), &config))
 }
 

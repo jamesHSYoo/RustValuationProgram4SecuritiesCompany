@@ -101,8 +101,11 @@ pub struct EnginesConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CppConfig {
-    /// C++ 계산 DLL 경로
-    pub dll: PathBuf,
+    /// 상품별 C++ 라이브러리 폴더. `{module_dir}/{상품명}/{상품명}.so` 를 모두 로드하고
+    /// 요청의 `product` 로 골라 호출한다 (`engine/cpp_module.rs`). `dll` 과 둘 중 하나만 지정.
+    pub module_dir: Option<PathBuf>,
+    /// C++ 계산 라이브러리 1개 경로 (모든 상품을 이 라이브러리 하나로 계산). `module_dir` 과 둘 중 하나만 지정.
+    pub dll: Option<PathBuf>,
     /// false(기본, 권장): 워커 프로세스 풀에서 실행. DLL 이 메모리 접근 위반 등으로 죽어도
     ///   해당 워커만 종료되고 서버는 계속 동작한다 (요청은 502, 워커는 자동 교체).
     /// true: 서버 프로세스 안에서 직접 호출 (스레드 안전한 DLL 만). 프로세스 생성/통신 비용은 없지만
@@ -204,7 +207,12 @@ impl Config {
             fix(exe);
         }
         if let Some(cpp) = &mut self.engines.cpp {
-            fix(&mut cpp.dll);
+            if let Some(dll) = &mut cpp.dll {
+                fix(dll);
+            }
+            if let Some(dir) = &mut cpp.module_dir {
+                fix(dir);
+            }
         }
         if let Some(py) = &mut self.engines.python {
             fix(&mut py.home);
@@ -270,6 +278,15 @@ mod tests {
         let c: Config = toml::from_str("[engines.cpp]\ndll = 'pricer.dll'").unwrap();
         assert!(!c.engines.cpp.unwrap().in_process);
         assert_eq!(c.pool.recycle_after_requests, 0);
+    }
+
+    #[test]
+    fn cpp_module_dir_is_relative_to_config_file() {
+        let mut c: Config = toml::from_str("[engines.cpp]\nmodule_dir = '../CppModule'").unwrap();
+        c.resolve_relative_paths(Path::new("cfg"));
+        let cpp = c.engines.cpp.unwrap();
+        assert_eq!(cpp.module_dir, Some(Path::new("cfg").join("../CppModule")));
+        assert_eq!(cpp.dll, None);
     }
 
     #[test]

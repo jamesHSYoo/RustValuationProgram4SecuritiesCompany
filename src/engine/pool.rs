@@ -20,6 +20,7 @@
 //!   - 요청마다 `{"ok": <result>}` 또는 `{"err": {"kind": "...", "msg": "..."}}`
 //!   - 마커 없는 줄(모듈의 printf 등)은 로그로만 남긴다.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -31,7 +32,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{PriceRequest, PriceResponse, PricingEngine, cpp_dll::JsonDllEngine};
+use super::{PriceRequest, PriceResponse, PricingEngine, cpp_dll::JsonDllEngine, cpp_module::CppModuleSet};
 use crate::error::AppError;
 
 /// 워커 stdout 에서 프로토콜 메시지를 식별하는 접두어
@@ -43,19 +44,26 @@ pub const MARKER: &str = "\u{1e}@@PW@@";
 pub enum WorkerSpec {
     Python { plugin: PathBuf, module: PathBuf },
     Dll { dll: PathBuf },
+    /// 상품별 C++ 라이브러리 묶음: 폴더(상품) 이름 → 라이브러리 경로 (`cpp_module.rs`)
+    CppModules { modules: BTreeMap<String, PathBuf> },
 }
 
 impl WorkerSpec {
-    /// 워커 프로세스 안에서 호출: 모듈 로드 후 (엔진, 정보 문자열) 반환
-    pub fn load(&self) -> Result<(JsonDllEngine, String), AppError> {
+    /// 모듈 로드 후 (엔진, 정보 문자열) 반환. 워커 프로세스 안(기본) 또는 서버 프로세스 안(in_process)에서 호출
+    pub fn load(&self) -> Result<(Box<dyn PricingEngine>, String), AppError> {
         match self {
             WorkerSpec::Python { plugin, module } => {
                 let engine = JsonDllEngine::load("python", plugin)?;
                 let module = module.to_string_lossy().trim_start_matches(r"\\?\").to_string();
                 let version = engine.call_init(b"py_engine_init\0", &module)?;
-                Ok((engine, format!("python {}", version.lines().next().unwrap_or(""))))
+                Ok((Box::new(engine), format!("python {}", version.lines().next().unwrap_or(""))))
             }
-            WorkerSpec::Dll { dll } => Ok((JsonDllEngine::load("cpp", dll)?, format!("dll {}", dll.display()))),
+            WorkerSpec::Dll { dll } => Ok((Box::new(JsonDllEngine::load("cpp", dll)?), format!("dll {}", dll.display()))),
+            WorkerSpec::CppModules { modules } => {
+                let set = CppModuleSet::load("cpp", modules)?;
+                let products: Vec<String> = set.products().iter().map(|(f, p)| format!("{f}({p})")).collect();
+                Ok((Box::new(set), format!("cpp modules: {}", products.join(", "))))
+            }
         }
     }
 }

@@ -1,3 +1,7 @@
 /target
 __pycache__/
 *.pyc
+
+# C++ 상품 라이브러리 (OS별 빌드 결과물, CppModule 소스 쪽에서 make install 로 복사)
+/CppModule/*/*.so
+/CppModule/*/*.dll

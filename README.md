@@ -120,11 +120,41 @@ curl -X POST http://127.0.0.1:8080/v1/engines/python/price \
 | | `plugin` | 플러그인 경로 (생략 시 서버 실행 파일 옆) |
 | `[engines.python.home]` | `windows` / `macos` / `linux` | **OS별 Python 폴더** |
 | | `recycle_after_requests` | 워커 1개가 N건 처리하면 새 프로세스로 교체 (0 = 안 함) |
-| `[engines.cpp]` | `dll`, `in_process`, `workers` | C++ 라이브러리 경로(`.dll` / `.so` / `.dylib`), 서버 프로세스 안 실행 여부(기본 `false`, 권장), 병렬 수 |
+| `[engines.cpp]` | `module_dir` | 상품별 C++ 라이브러리 폴더 (`{module_dir}/{상품명}/{상품명}.so`, 아래 참고). `dll` 과 둘 중 하나만 |
+| | `dll` | C++ 라이브러리 1개 경로(`.dll` / `.so` / `.dylib`) — 모든 상품을 이 라이브러리로 계산 |
+| | `in_process`, `workers` | 서버 프로세스 안 실행 여부(기본 `false`, 권장), 병렬 수(워커 프로세스 수) |
+
+### C++ 상품 라이브러리: `CppModule/{상품명}/{상품명}.so`
+
+기본 설정(`module_dir = "../CppModule"`)은 프로젝트의 `CppModule/` 폴더를 읽습니다.
+
+```
+CppModule/
+  EuropeanOption/
+    EuropeanOption.so      ← 폴더 이름과 같은 이름의 라이브러리
+```
+
+| 항목 | 동작 |
+|---|---|
+| 로드 시점 | 서버 시작 시 1번. `.so` 를 추가·교체하면 서버 재시작 필요 |
+| 상품 선택 | 요청 `product` 를 대소문자·`_`·`-` 무시하고 폴더 이름과 비교 (`european_option` = `EuropeanOption`) |
+| 라이브러리에 넘기는 `product` | 폴더 이름의 snake_case (`EuropeanOption` → `european_option`) |
+| 없는 상품 요청 | **404**, 메시지에 사용 가능한 상품 목록 |
+| `.so` 가 없는 폴더 | 경고 로그 후 건너뜀. 하나도 없으면 `cpp` 엔진 자체를 등록하지 않음 |
+| 워커 | 워커마다 모든 상품 `.so` 를 로드 → 워커 수는 상품 수와 무관하게 `workers` 개 |
+| Windows | `{상품명}.dll` 우선, 없으면 `{상품명}.so` |
+
+```bash
+curl -X POST http://127.0.0.1:8080/v1/engines/cpp/price \
+  -H "content-type: application/json" \
+  -d '{"product":"european_option","params":{"option_type":"call","spot":100,"strike":100,"maturity":1,"rate":0.05,"volatility":0.2}}'
+```
+
+`.so` 파일은 git 에 올리지 않습니다 (`.gitignore`). C++ 소스 폴더(`ClaudeProject/CppModule`)에서 `make install` 하면 이 위치로 복사됩니다. 코드: [`src/engine/cpp_module.rs`](src/engine/cpp_module.rs)
 
 ### C++ 라이브러리: `.so` 사용 (macOS)
 
-`[engines.cpp] dll` 에는 확장자와 상관없이 경로를 적으면 됩니다. macOS 에서 `.so` 파일도 그대로 쓸 수 있습니다.
+`[engines.cpp] dll` 에는 확장자와 상관없이 경로를 적으면 됩니다. macOS 에서 `.so` 파일도 그대로 쓸 수 있습니다 (`module_dir` 방식도 같음).
 
 ```toml
 [engines.cpp]
@@ -193,19 +223,21 @@ def price(request: dict) -> dict:
 
 ```
 config/app.toml              설정 (OS별 Python 경로 포함)
+CppModule/{상품명}/{상품명}.so  C++ 상품 라이브러리 (git 제외, make install 로 복사)
 src/main.rs                  서버 진입점
 src/api.rs                   REST 라우팅, 엔진별 동시 실행 한도(세마포어)
 src/config.rs                설정 파일 로딩, OS별 home 선택
 src/engine/mod.rs            엔진 인터페이스, 엔진 등록
 src/engine/reference.rs      내장 Black-Scholes (검증용)
 src/engine/cpp_dll.rs        JSON C ABI DLL 어댑터 (C++ DLL, Python 플러그인 공용)
+src/engine/cpp_module.rs     CppModule 폴더 탐색, 상품명으로 라이브러리 선택
 src/engine/python.rs         ★ Python 실행 환경 (OS별 처리)
 src/engine/pool.rs           워커 프로세스 풀
 src/bin/pricing_worker.rs    워커 프로세스
 crates/py_engine/            pyo3 Python 플러그인 (dll/dylib)
 crates/crash_dll/            테스트 전용: 일부러 크래시하는 DLL
 pricers/sample_pricer.py     샘플 Python 계산 모듈
-tests/                       API, 워커 풀, DLL 크래시, .so 로드 통합 테스트
+tests/                       API, 워커 풀, DLL 크래시, .so 로드, CppModule 상품 선택 통합 테스트
 ```
 
 ## 검증 상태
@@ -213,9 +245,9 @@ tests/                       API, 워커 풀, DLL 크래시, .so 로드 통합 �
 | 환경 | 상태 |
 |---|---|
 | Windows 11 + Anaconda Python 3.14 (RiskQuant) | 빌드, 테스트 18개 통과 (DLL 크래시 격리 포함), 서버 실행과 병렬 부하 테스트 확인 |
-| macOS (Apple Silicon, arm64) + miniforge Python 3.14 (quant) | 빌드(debug), 테스트 21개 통과 (DLL 크래시 격리, `.so` 로드 포함), 서버 실행 확인: `reference`·`python` 엔진 모두 콜옵션 가격 10.4506 일치, 동시 요청 8건 모두 200 |
+| macOS (Apple Silicon, arm64) + miniforge Python 3.14 (quant) | 빌드(debug), 테스트 31개 통과 (DLL 크래시 격리, `.so` 로드, CppModule 상품 선택 포함), 서버 실행 확인: `reference`·`python` 엔진 모두 콜옵션 가격 10.4506 일치, 동시 요청 8건 모두 200. `cpp` 엔진(`CppModule/EuropeanOption/EuropeanOption.so`)도 같은 가격·그릭스 확인 (동시 부하는 미확인) |
 
-아직 확인하지 않은 것 (두 OS 공통): release 빌드로 실행, 실제 상품용 C++ DLL 연동
+아직 확인하지 않은 것: release 빌드로 실행 (두 OS 공통), Windows 에서 `CppModule` 방식 (`{상품명}.dll`) 로드
 
 다른 Mac에서 처음 실행할 때 확인할 것:
 1. `config/app.toml` 의 `home.macos` 를 그 Mac의 conda 환경 경로로 수정했는지
