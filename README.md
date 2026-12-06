@@ -120,7 +120,27 @@ curl -X POST http://127.0.0.1:8080/v1/engines/python/price \
 | | `plugin` | 플러그인 경로 (생략 시 서버 실행 파일 옆) |
 | `[engines.python.home]` | `windows` / `macos` / `linux` | **OS별 Python 폴더** |
 | | `recycle_after_requests` | 워커 1개가 N건 처리하면 새 프로세스로 교체 (0 = 안 함) |
-| `[engines.cpp]` | `dll`, `in_process`, `workers` | C++ DLL 경로, 서버 프로세스 안 실행 여부(기본 `false`, 권장), 병렬 수 |
+| `[engines.cpp]` | `dll`, `in_process`, `workers` | C++ 라이브러리 경로(`.dll` / `.so` / `.dylib`), 서버 프로세스 안 실행 여부(기본 `false`, 권장), 병렬 수 |
+
+### C++ 라이브러리: `.so` 사용 (macOS)
+
+`[engines.cpp] dll` 에는 확장자와 상관없이 경로를 적으면 됩니다. macOS 에서 `.so` 파일도 그대로 쓸 수 있습니다.
+
+```toml
+[engines.cpp]
+dll = '/path/to/libpricer.so'
+```
+
+단 확장자가 아니라 **파일 안의 형식**이 현재 OS·CPU 와 맞아야 합니다.
+
+| 파일 | macOS (Apple Silicon) 에서 |
+|---|---|
+| macOS 용(Mach-O, arm64)으로 빌드한 `.so` / `.dylib` | 로드됨 |
+| macOS 용이지만 x86_64(Intel)로 빌드 | 로드 안 됨 → arm64 로 다시 빌드 |
+| Linux 용(ELF) `.so` | 로드 안 됨 → macOS 용으로 다시 빌드 |
+| Windows `.dll` | 로드 안 됨 |
+
+로드에 실패하면 서버 시작 오류 메시지에 원인(파일 형식이나 CPU 불일치)이 함께 표시됩니다 ([`src/engine/cpp_dll.rs`](src/engine/cpp_dll.rs) `diagnose_library`). 파일 형식은 `file <경로>` 로도 확인할 수 있습니다.
 
 ## 외부 모듈 크래시 대응
 
@@ -185,7 +205,7 @@ src/bin/pricing_worker.rs    워커 프로세스
 crates/py_engine/            pyo3 Python 플러그인 (dll/dylib)
 crates/crash_dll/            테스트 전용: 일부러 크래시하는 DLL
 pricers/sample_pricer.py     샘플 Python 계산 모듈
-tests/                       API, 워커 풀 통합 테스트
+tests/                       API, 워커 풀, DLL 크래시, .so 로드 통합 테스트
 ```
 
 ## 검증 상태
@@ -193,7 +213,7 @@ tests/                       API, 워커 풀 통합 테스트
 | 환경 | 상태 |
 |---|---|
 | Windows 11 + Anaconda Python 3.14 (RiskQuant) | 빌드, 테스트 18개 통과 (DLL 크래시 격리 포함), 서버 실행과 병렬 부하 테스트 확인 |
-| macOS (Apple Silicon, arm64) + miniforge Python 3.14 (quant) | 빌드(debug), 테스트 18개 통과 (DLL 크래시 격리 포함), 서버 실행 확인: `reference`·`python` 엔진 모두 콜옵션 가격 10.4506 일치, 동시 요청 8건 모두 200 |
+| macOS (Apple Silicon, arm64) + miniforge Python 3.14 (quant) | 빌드(debug), 테스트 21개 통과 (DLL 크래시 격리, `.so` 로드 포함), 서버 실행 확인: `reference`·`python` 엔진 모두 콜옵션 가격 10.4506 일치, 동시 요청 8건 모두 200 |
 
 아직 확인하지 않은 것 (두 OS 공통): release 빌드로 실행, 실제 상품용 C++ DLL 연동
 
